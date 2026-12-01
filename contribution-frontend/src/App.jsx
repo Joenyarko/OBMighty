@@ -4,6 +4,7 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Customers from './pages/Customers';
 import CustomerList from './pages/CustomerList';
+import DeletedCustomers from './pages/DeletedCustomers';
 import Layout from './components/Layout';
 import Inventory from './pages/Inventory';
 import Branches from './pages/Branches';
@@ -114,6 +115,15 @@ function App() {
                         element={
                             <ProtectedRoute>
                                 <CustomerList />
+                            </ProtectedRoute>
+                        }
+                    />
+
+                    <Route
+                        path="/customers/recycle-bin"
+                        element={
+                            <ProtectedRoute>
+                                <DeletedCustomers />
                             </ProtectedRoute>
                         }
                     />

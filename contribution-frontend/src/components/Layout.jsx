@@ -6,7 +6,7 @@ import {
     LayoutDashboard, Users, UserPlus, ShoppingBag, Truck,
     ClipboardList, Banknote, CreditCard, Building, UserCircle,
     FileBarChart, Settings, LogOut, ChevronLeft, ChevronRight,
-    Menu, X, ChevronDown, ChevronUp, Package, Layers, Shield, Clock, Sun, Moon
+    Menu, X, ChevronDown, ChevronUp, Package, Layers, Shield, Clock, Sun, Moon, Trash2
 } from 'lucide-react';
 import '../styles/Layout.css';
 
@@ -89,6 +89,13 @@ function Layout({ children }) {
         { path: '/accounting', label: 'Accounting', icon: <FileBarChart size={20} />, permission: 'view_accounting', section: 'OVERVIEW' },
         { path: '/reports', label: 'Reports', icon: <FileBarChart size={20} />, permission: 'view_reports', section: 'OVERVIEW' },
         { path: '/activity-log', label: 'Activity Log', icon: <FileBarChart size={20} />, permission: 'view_reports', section: 'OVERVIEW' },
+        ...(isCEO || isSecretary || hasRole('manager') || hasRole('branch_manager') || hasRole('super_admin') ? [{
+            path: '/customers/recycle-bin',
+            label: 'Recycle Bin',
+            icon: <Trash2 size={20} />,
+            permission: null,
+            section: 'OVERVIEW'
+        }] : []),
         { path: '/payments', label: 'Payments', icon: <CreditCard size={20} />, permission: 'view_payments', section: 'OVERVIEW' },
         { path: '/bulk-entry', label: 'Bulk Entry', icon: <Layers size={20} />, permission: 'record_payments', section: 'OVERVIEW' }, // Visible to workers/secretary
 

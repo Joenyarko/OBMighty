@@ -134,6 +134,15 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/inventory/low-stock', [InventoryController::class, 'lowStock']);
     });
 
+    // Customer Recycle Bin (CEO, Manager, Secretary, Super Admin)
+    // Registered BEFORE apiResource('customers') so '/customers/trashed' is not captured as {customer}
+    Route::middleware('role:ceo|secretary|manager|branch_manager|super_admin')->group(function () {
+        Route::get('/customers/trashed', [CustomerController::class, 'trashed']);
+        Route::get('/customers/trashed/{id}', [CustomerController::class, 'showTrashed']);
+        Route::post('/customers/trashed/{id}/restore', [CustomerController::class, 'restore']);
+        Route::delete('/customers/trashed/{id}', [CustomerController::class, 'forceDelete']);
+    });
+
     // Customers (All roles, scoped by policy)
     Route::apiResource('customers', CustomerController::class);
     

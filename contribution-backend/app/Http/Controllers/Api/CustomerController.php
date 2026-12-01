@@ -542,4 +542,248 @@ class CustomerController extends Controller
             'customer' => $customer->load(['branch', 'worker', 'card']),
         ]);
     }
+
+    /**
+     * List soft-deleted (Recycle Bin) customers for the current company/tenant
+     */
+    public function trashed(Request $request)
+    {
+        $user = $request->user();
+
+        if ($user->hasRole('worker')) {
+            return response()->json(['message' => 'Unauthorized'], 403);
+        }
+
+        $query = Customer::onlyTrashed()->with(['branch', 'worker', 'card']);
+
+        // Role-based branch scoping (CEO and Super Admin see all for the company)
+        $isManager = $user->hasRole('secretary') || $user->hasRole('manager') || $user->hasRole('branch_manager');
+        if ($isManager && $user->branch_id && !$user->hasRole('ceo') && !$user->hasRole('super_admin')) {
+            $query->forBranch($user->branch_id);
+        }
+
+        if ($request->filled('branch_id')) {
+            $query->where('branch_id', $request->branch_id);
+        }
+
+        if ($request->filled('worker_id')) {
+            $query->where('worker_id', $request->worker_id);
+        }
+
+        if ($request->filled('search')) {
+            $search = $request->search;
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', "%{$search}%")
+                  ->orWhere('phone', 'like', "%{$search}%")
+                  ->orWhere('location', 'like', "%{$search}%");
+            });
+        }
+
+        $query->orderBy('deleted_at', 'desc');
+
+        $perPage = min((int) $request->input('per_page', 15), 500);
+        $customers = $query->paginate($perPage);
+
+        // Attach latest deletion audit metadata for each trashed customer
+        $customerIds = $customers->getCollection()->pluck('id');
+        $deletionLogs = \App\Models\AuditLog::with('user')
+            ->where('auditable_type', Customer::class)
+            ->whereIn('auditable_id', $customerIds)
+            ->whereIn('action', ['customer_deleted_with_refund', 'customer_deleted_without_refund'])
+            ->orderBy('created_at', 'desc')
+            ->get()
+            ->groupBy('auditable_id');
+
+        $customers->getCollection()->transform(function ($customer) use ($deletionLogs) {
+            $log = $deletionLogs->get($customer->id)?->first();
+            $customer->deletion_info = $log ? [
+                'action' => $log->action,
+                'was_refunded' => $log->action === 'customer_deleted_with_refund',
+                'deleted_by' => $log->user?->name ?? 'Unknown',
+                'deleted_at' => $log->created_at,
+                'refunded_amount' => $log->new_values['refunded_amount'] ?? null,
+                'retained_amount' => $log->new_values['retained_amount'] ?? null,
+                'original_amount_paid' => $log->old_values['amount_paid'] ?? $customer->amount_paid,
+                'original_boxes_filled' => $log->old_values['boxes_filled'] ?? $customer->boxes_filled,
+            ] : null;
+            return $customer;
+        });
+
+        return response()->json($customers);
+    }
+
+    /**
+     * View full details, cards, box payments, and audit history of a deleted customer
+     */
+    public function showTrashed(Request $request, $id)
+    {
+        $user = $request->user();
+
+        if ($user->hasRole('worker')) {
+            return response()->json(['message' => 'Unauthorized'], 403);
+        }
+
+        $customer = Customer::onlyTrashed()
+            ->with([
+                'branch',
+                'worker',
+                'card',
+                'payments' => function ($q) {
+                    $q->with('worker')->orderBy('payment_date', 'desc')->orderBy('id', 'desc');
+                },
+                'customerCards' => function ($q) {
+                    $q->with([
+                        'card',
+                        'boxPayments' => function ($bp) {
+                            $bp->with('worker')->orderBy('payment_date', 'desc')->orderBy('id', 'desc');
+                        },
+                    ])->orderBy('created_at', 'desc');
+                },
+            ])
+            ->findOrFail($id);
+
+        $isManager = $user->hasRole('secretary') || $user->hasRole('manager') || $user->hasRole('branch_manager');
+        if ($isManager && $user->branch_id && $customer->branch_id && $customer->branch_id !== $user->branch_id && !$user->hasRole('ceo') && !$user->hasRole('super_admin')) {
+            return response()->json(['message' => 'Unauthorized. Customer belongs to another branch.'], 403);
+        }
+
+        $auditLogs = \App\Models\AuditLog::with('user')
+            ->where('auditable_type', Customer::class)
+            ->where('auditable_id', $customer->id)
+            ->orderBy('created_at', 'desc')
+            ->limit(25)
+            ->get();
+
+        $deletionLog = $auditLogs->first(function ($log) {
+            return in_array($log->action, ['customer_deleted_with_refund', 'customer_deleted_without_refund']);
+        });
+
+        $deletionInfo = $deletionLog ? [
+            'action' => $deletionLog->action,
+            'was_refunded' => $deletionLog->action === 'customer_deleted_with_refund',
+            'deleted_by' => $deletionLog->user?->name ?? 'Unknown',
+            'deleted_at' => $deletionLog->created_at,
+            'refunded_amount' => $deletionLog->new_values['refunded_amount'] ?? null,
+            'retained_amount' => $deletionLog->new_values['retained_amount'] ?? null,
+            'original_amount_paid' => $deletionLog->old_values['amount_paid'] ?? $customer->amount_paid,
+            'original_boxes_filled' => $deletionLog->old_values['boxes_filled'] ?? $customer->boxes_filled,
+        ] : null;
+
+        return response()->json([
+            'customer' => $customer,
+            'deletion_info' => $deletionInfo,
+            'audit_logs' => $auditLogs,
+        ]);
+    }
+
+    /**
+     * Restore a soft-deleted customer from the Recycle Bin
+     */
+    public function restore(Request $request, $id)
+    {
+        $user = $request->user();
+
+        if ($user->hasRole('worker')) {
+            return response()->json(['message' => 'Unauthorized'], 403);
+        }
+
+        $customer = Customer::onlyTrashed()->findOrFail($id);
+
+        $isManager = $user->hasRole('secretary') || $user->hasRole('manager') || $user->hasRole('branch_manager');
+        if ($isManager && $user->branch_id && $customer->branch_id && $customer->branch_id !== $user->branch_id && !$user->hasRole('ceo') && !$user->hasRole('super_admin')) {
+            return response()->json(['message' => 'Unauthorized. Customer belongs to another branch.'], 403);
+        }
+
+        DB::beginTransaction();
+        try {
+            $customer->restore();
+            $customer->updateStatus();
+
+            // Restore the latest cancelled customer card back to active/completed
+            $latestCancelledCard = \App\Models\CustomerCard::where('customer_id', $customer->id)
+                ->where('status', 'cancelled')
+                ->orderBy('id', 'desc')
+                ->first();
+
+            if ($latestCancelledCard) {
+                $latestCancelledCard->update([
+                    'status' => ($latestCancelledCard->boxes_checked >= $latestCancelledCard->total_boxes && $latestCancelledCard->total_boxes > 0)
+                        ? 'completed'
+                        : 'active',
+                ]);
+            }
+
+            try {
+                \App\Models\AuditLog::log('customer_restored', $customer, ['status' => 'closed'], ['status' => $customer->status]);
+            } catch (\Exception $logEx) {
+                \Log::warning('AuditLog creation failed on customer restore: ' . $logEx->getMessage());
+            }
+
+            DB::commit();
+
+            return response()->json([
+                'message' => 'Customer restored successfully.',
+                'customer' => $customer->load(['branch', 'worker', 'card']),
+            ]);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::error('Failed to restore customer', ['error' => $e->getMessage()]);
+            return response()->json([
+                'message' => 'Failed to restore customer: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Permanently delete a customer from the Recycle Bin
+     */
+    public function forceDelete(Request $request, $id)
+    {
+        $user = $request->user();
+
+        if ($user->hasRole('worker')) {
+            return response()->json(['message' => 'Unauthorized'], 403);
+        }
+
+        $customer = Customer::onlyTrashed()->findOrFail($id);
+
+        $isManager = $user->hasRole('secretary') || $user->hasRole('manager') || $user->hasRole('branch_manager');
+        if ($isManager && $user->branch_id && $customer->branch_id && $customer->branch_id !== $user->branch_id && !$user->hasRole('ceo') && !$user->hasRole('super_admin')) {
+            return response()->json(['message' => 'Unauthorized. Customer belongs to another branch.'], 403);
+        }
+
+        DB::beginTransaction();
+        try {
+            $snapshot = $customer->toArray();
+            $cardIds = \App\Models\CustomerCard::where('customer_id', $customer->id)->pluck('id');
+
+            if ($cardIds->isNotEmpty()) {
+                \App\Models\BoxState::whereIn('customer_card_id', $cardIds)->delete();
+                \App\Models\BoxPayment::whereIn('customer_card_id', $cardIds)->delete();
+                \App\Models\CustomerCard::whereIn('id', $cardIds)->delete();
+            }
+
+            \App\Models\Payment::where('customer_id', $customer->id)->delete();
+
+            try {
+                \App\Models\AuditLog::log('customer_permanently_deleted', $customer, $snapshot, null);
+            } catch (\Exception $logEx) {
+                \Log::warning('AuditLog creation failed on permanent customer deletion: ' . $logEx->getMessage());
+            }
+
+            $customer->forceDelete();
+
+            DB::commit();
+
+            return response()->json([
+                'message' => 'Customer permanently deleted.',
+            ]);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::error('Failed to permanently delete customer', ['error' => $e->getMessage()]);
+            return response()->json([
+                'message' => 'Failed to permanently delete customer: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
 }

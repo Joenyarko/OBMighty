@@ -60,6 +60,10 @@ export const customerAPI = {
     deactivate: (id, data) => api.post(`/customers/${id}/deactivate`, data),
     transfer: (id, newWorkerId) => api.post(`/customers/${id}/transfer`, { new_worker_id: newWorkerId }),
     markServed: (id) => api.post(`/customers/${id}/serve`),
+    getTrashed: (params) => api.get('/customers/trashed', { params }),
+    getTrashedDetails: (id) => api.get(`/customers/trashed/${id}`),
+    restore: (id) => api.post(`/customers/trashed/${id}/restore`),
+    forceDelete: (id) => api.delete(`/customers/trashed/${id}`),
 };
 
 // Payment API
